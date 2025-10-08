@@ -4,6 +4,7 @@ Replaces the temporary storage system with persistent file output.
 """
 
 import time
+import os
 from pathlib import Path
 from typing import List, Optional, Tuple, Dict, Any
 from datetime import datetime
@@ -14,6 +15,7 @@ import io
 from fastmcp.utilities.types import Image as MCPImage
 from .gemini_client import GeminiClient
 from ..utils.image_utils import validate_image_format
+from ..utils.validation_utils import sanitize_filename
 from ..config.settings import GeminiConfig, ServerConfig
 from ..core.progress_tracker import ProgressContext
 
@@ -58,6 +60,25 @@ class FileImageService:
                 timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S-%f")
                 return f"{timestamp}.{extension}"
 
+    def _ensure_unique_filename(self, base_name: str, extension: str) -> str:
+        """Ensure filename is unique within output directory."""
+        candidate = Path(f"{base_name}.{extension}")
+        counter = 2
+        while (self.output_dir / candidate).exists():
+            candidate = Path(f"{base_name}_{counter}.{extension}")
+            counter += 1
+        return str(candidate)
+
+    def _build_custom_filename(
+        self, base_name: str, response_index: int, image_index: int, extension: str
+    ) -> str:
+        """Build a filename using the provided base name with uniqueness guarantees."""
+        name = base_name
+        if response_index > 1 or image_index > 1:
+            name = f"{base_name}_{response_index}_{image_index}"
+        filename = self._ensure_unique_filename(name, extension)
+        return filename
+
     def _generate_thumbnail(self, image_bytes: bytes) -> Tuple[bytes, int, int]:
         """Generate a small thumbnail from image bytes."""
         try:
@@ -99,6 +120,7 @@ class FileImageService:
         system_instruction: Optional[str] = None,
         input_images: Optional[List[Tuple[str, str]]] = None,
         aspect_ratio: Optional[str] = None,
+        file_name: Optional[str] = None,
     ) -> Tuple[List[MCPImage], List[Dict[str, Any]]]:
         """
         Generate images using Gemini API and save to file system.
@@ -110,6 +132,7 @@ class FileImageService:
             system_instruction: Optional system instruction
             input_images: List of (base64, mime_type) tuples for input images
             aspect_ratio: Optional aspect ratio string (e.g., "16:9")
+            file_name: Optional base filename (without path) for generated images
 
         Returns:
             Tuple of (thumbnail_images, file_metadata_list)
@@ -138,6 +161,15 @@ class FileImageService:
                 )
                 contents = image_parts + contents
 
+            custom_base_name = None
+            if file_name:
+                sanitized = sanitize_filename(file_name)
+                base_name, _ = os.path.splitext(sanitized)
+                if not base_name:
+                    base_name = "image"
+                custom_base_name = base_name
+                self.logger.info(f"Custom filename base provided: {custom_base_name}")
+
             progress.update(20, "Sending requests to Gemini API...")
 
             # Generate images
@@ -160,7 +192,12 @@ class FileImageService:
                         )
 
                         # Get filename and full path
-                        filename = self._get_next_filename(self.gemini_config.default_image_format)
+                        if custom_base_name:
+                            filename = self._build_custom_filename(
+                                custom_base_name, i + 1, j + 1, self.gemini_config.default_image_format
+                            )
+                        else:
+                            filename = self._get_next_filename(self.gemini_config.default_image_format)
                         full_path = self.output_dir / filename
 
                         # Save full resolution image
@@ -195,6 +232,8 @@ class FileImageService:
                             "response_index": i + 1,
                             "image_index": j + 1,
                             "synthid_watermark": True,
+                            "requested_file_name": file_name,
+                            "applied_file_name": filename,
                         }
                         file_metadata.append(metadata)
 

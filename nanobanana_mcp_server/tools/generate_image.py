@@ -5,6 +5,7 @@ from fastmcp.tools.tool import ToolResult
 from mcp.types import TextContent
 from ..core.exceptions import ValidationError
 from ..config.constants import MAX_INPUT_IMAGES
+from ..utils.validation_utils import sanitize_filename
 import logging
 import mimetypes
 import base64
@@ -75,6 +76,14 @@ def register_generate_image_tool(server: FastMCP):
                 "See docs for supported values: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9."
             ),
         ] = None,
+        file_name: Annotated[
+            Optional[str],
+            Field(
+                description="Optional file name (no path) for the generated image. "
+                "When generating multiple images, indexes are appended.",
+                max_length=128,
+            ),
+        ] = None,
         ctx: Context = None,
     ) -> ToolResult:
         """
@@ -103,8 +112,19 @@ def register_generate_image_tool(server: FastMCP):
             if not input_image_paths:
                 input_image_paths = None
 
+            sanitized_file_name = None
+            if file_name:
+                sanitized_file_name = sanitize_filename(file_name)
+                if not sanitized_file_name:
+                    raise ValidationError("File name cannot be empty after sanitization")
+
             logger.info(
-                f"Generate image request: prompt='{prompt[:50]}...', n={n}, paths={input_image_paths}, aspect_ratio={aspect_ratio}"
+                "Generate image request: prompt='%s...', n=%s, paths=%s, aspect_ratio=%s, file_name=%s",
+                prompt[:50],
+                n,
+                input_image_paths,
+                aspect_ratio,
+                sanitized_file_name,
             )
 
             # Auto-detect mode based on inputs
@@ -199,6 +219,7 @@ def register_generate_image_tool(server: FastMCP):
                     system_instruction=system_instruction,
                     input_images=input_images,
                     aspect_ratio=aspect_ratio,
+                    file_name=sanitized_file_name,
                 )
 
             # Create response with file paths and thumbnails
@@ -234,6 +255,8 @@ def register_generate_image_tool(server: FastMCP):
                     )
                 if aspect_ratio and detected_mode == "generate":
                     summary_lines.append(f"📐 Aspect ratio: {aspect_ratio}")
+                if sanitized_file_name and detected_mode == "generate":
+                    summary_lines.append(f"📄 Base file name: {sanitized_file_name}")
 
                 # Add file information
                 result_label = "Edited Images" if detected_mode == "edit" else "Generated Images"
@@ -285,6 +308,8 @@ def register_generate_image_tool(server: FastMCP):
                 if input_image_paths
                 else (1 if file_id else 0),
                 "aspect_ratio": aspect_ratio,
+                "requested_file_name": file_name,
+                "applied_file_name": sanitized_file_name,
                 "source_file_id": file_id,
                 "edit_instruction": prompt if detected_mode == "edit" else None,
                 "generation_prompt": prompt if detected_mode == "generate" else None,

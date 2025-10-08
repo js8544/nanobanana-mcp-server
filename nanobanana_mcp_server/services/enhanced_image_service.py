@@ -14,6 +14,7 @@ from .image_database_service import ImageDatabaseService
 from ..utils.image_utils import create_thumbnail, validate_image_format
 from ..config.settings import GeminiConfig
 from ..config.constants import THUMBNAIL_SIZE, TEMP_FILE_SUFFIX
+from ..utils.validation_utils import sanitize_filename
 from PIL import Image as PILImage
 import os
 import logging
@@ -71,6 +72,7 @@ class EnhancedImageService:
         system_instruction: Optional[str] = None,
         input_images: Optional[List[Tuple[str, str]]] = None,
         aspect_ratio: Optional[str] = None,
+        file_name: Optional[str] = None,
     ) -> Tuple[List[MCPImage], List[Dict[str, Any]]]:
         """
         Generate images following the complete workflow from workflows.md.
@@ -92,6 +94,7 @@ class EnhancedImageService:
             system_instruction: Optional system instruction
             input_images: List of (base64, mime_type) tuples for input images
             aspect_ratio: Optional aspect ratio string (e.g., "16:9")
+            file_name: Optional base filename (without path) for generated images
 
         Returns:
             Tuple of (thumbnail_images, metadata_list)
@@ -118,6 +121,15 @@ class EnhancedImageService:
                 )
                 contents = image_parts + contents
 
+            custom_base_name = None
+            if file_name:
+                sanitized = sanitize_filename(file_name)
+                base_name, _ = os.path.splitext(sanitized)
+                if not base_name:
+                    base_name = "image"
+                custom_base_name = base_name
+                self.logger.info(f"Custom filename base provided: {custom_base_name}")
+
             # Generate all images
             all_thumbnail_images = []
             all_metadata = []
@@ -142,6 +154,8 @@ class EnhancedImageService:
                             negative_prompt,
                             system_instruction,
                             aspect_ratio,
+                            custom_base_name,
+                            file_name,
                         )
 
                         all_thumbnail_images.append(thumbnail_image)
@@ -310,6 +324,8 @@ class EnhancedImageService:
         negative_prompt: Optional[str],
         system_instruction: Optional[str],
         aspect_ratio: Optional[str],
+        custom_base_name: Optional[str],
+        original_file_name: Optional[str],
     ) -> Tuple[MCPImage, Dict[str, Any]]:
         """
         Process a generated image through the complete workflow.
@@ -317,11 +333,19 @@ class EnhancedImageService:
         Steps 3-8 from workflows.md generation sequence.
         """
         # Step 3: M->>FS: save full-res image
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        image_hash = hashlib.md5(image_bytes).hexdigest()[:8]
-        filename = f"gen_{timestamp}_{response_index}_{image_index}_{image_hash}"
+        extension = self.config.default_image_format
 
-        full_path = os.path.join(self.out_dir, f"{filename}.{self.config.default_image_format}")
+        if custom_base_name:
+            base_candidate = custom_base_name
+            if response_index > 1 or image_index > 1:
+                base_candidate = f"{custom_base_name}_{response_index}_{image_index}"
+            filename = self._ensure_unique_base_name(base_candidate, extension)
+        else:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            image_hash = hashlib.md5(image_bytes).hexdigest()[:8]
+            filename = f"gen_{timestamp}_{response_index}_{image_index}_{image_hash}"
+
+        full_path = os.path.join(self.out_dir, f"{filename}.{extension}")
         
         # Ensure output directory exists
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
@@ -370,6 +394,8 @@ class EnhancedImageService:
             "system_instruction": system_instruction,
             "aspect_ratio": aspect_ratio,
             "synthid_watermark": True,
+            "requested_file_name": original_file_name,
+            "applied_file_name": f"{filename}.{extension}",
         }
 
         record_id = self.db_service.upsert_image(
@@ -404,6 +430,15 @@ class EnhancedImageService:
         }
 
         return thumbnail_image, metadata
+
+    def _ensure_unique_base_name(self, base_name: str, extension: str) -> str:
+        """Ensure filename base is unique within output directory."""
+        candidate = base_name
+        counter = 2
+        while os.path.exists(os.path.join(self.out_dir, f"{candidate}.{extension}")):
+            candidate = f"{base_name}_{counter}"
+            counter += 1
+        return candidate
 
     def _process_edited_image(
         self, image_bytes: bytes, instruction: str, parent_file_id: Optional[str], edit_index: int

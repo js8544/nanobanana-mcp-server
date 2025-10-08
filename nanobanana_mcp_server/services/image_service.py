@@ -31,6 +31,7 @@ class ImageService:
         system_instruction: Optional[str] = None,
         input_images: Optional[List[Tuple[str, str]]] = None,
         aspect_ratio: Optional[str] = None,
+        file_name: Optional[str] = None,
         use_storage: bool = True,
     ) -> Tuple[List[MCPImage], List[Dict[str, Any]]]:
         """
@@ -43,6 +44,7 @@ class ImageService:
             system_instruction: Optional system instruction
             input_images: List of (base64, mime_type) tuples for input images
             aspect_ratio: Optional aspect ratio string (e.g., "16:9")
+            file_name: Optional base filename (without path) for generated images
             use_storage: If True, store images and return resource links with thumbnails
 
         Returns:
@@ -105,6 +107,7 @@ class ImageService:
                             "negative_prompt": negative_prompt,
                             "system_instruction": system_instruction,
                             "aspect_ratio": aspect_ratio,
+                            "requested_file_name": file_name,
                         }
 
                         if use_storage and self.storage_service:
@@ -139,6 +142,7 @@ class ImageService:
                                 "expires_at": stored_info.expires_at,
                                 "is_stored": True,
                                 "preview_mode": "thumbnail_with_resource_link",
+                                "applied_file_name": stored_info.filename,
                             }
                             all_metadata.append(metadata)
 
@@ -157,7 +161,12 @@ class ImageService:
                                 data=optimized_bytes, format=self.config.default_image_format
                             )
                             all_images.append(mcp_image)
-                            all_metadata.append(generation_metadata)
+                            all_metadata.append(
+                                {
+                                    **generation_metadata,
+                                    "applied_file_name": None,
+                                }
+                            )
 
                             self.logger.info(
                                 f"Generated image {i + 1}.{j + 1} (size: {len(optimized_bytes)} bytes)"
